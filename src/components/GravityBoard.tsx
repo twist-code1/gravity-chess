@@ -1,4 +1,4 @@
-import { useMemo, type CSSProperties } from 'react';
+import { useLayoutEffect, useMemo, useState, type CSSProperties } from 'react';
 import { ArrowDown } from 'lucide-react';
 import { coordKey, sameCoord, type GravityGameController } from '../game/useGravityGame';
 import { findKing } from '../game/rules';
@@ -15,6 +15,19 @@ function cellStyle(coord: Coord): CSSProperties {
   return { transform: `translate(${coord.col * 100}%, ${coord.row * 100}%)` };
 }
 
+interface DropStyle extends CSSProperties {
+  '--fx': string;
+  '--fy': string;
+  '--tx': string;
+  '--ty': string;
+  '--gx': string;
+  '--gy': string;
+  '--fall-tilt': string;
+  '--fall-tilt-soft': string;
+  '--fall-tilt-up': string;
+  '--fall-tilt-rest': string;
+}
+
 interface BoardPiece {
   id: number;
   color: 'w' | 'b';
@@ -25,6 +38,7 @@ interface BoardPiece {
 
 export function GravityBoard({ game }: GravityBoardProps) {
   const {
+    positions,
     currentPosition,
     history,
     selected,
@@ -39,6 +53,64 @@ export function GravityBoard({ game }: GravityBoardProps) {
 
   const { board, turn } = currentPosition;
   const lastMove = history.length > 0 ? history[history.length - 1].move : null;
+  const [drops, setDrops] = useState<Record<number, DropStyle>>({});
+
+  // Work out which pieces fell after the latest move. The animation goes
+  // through three positions: where the piece was, the square it moved to,
+  // and where it lands after gravity. Pieces that only drop under gravity
+  // wait for the move phase and then fall from their old square.
+  useLayoutEffect(() => {
+    if (history.length === 0 || positions.length < 2) {
+      setDrops((current) => (Object.keys(current).length === 0 ? current : {}));
+      return;
+    }
+
+    const previous = positions[positions.length - 2];
+    const latest = positions[positions.length - 1];
+    const move = history[history.length - 1]?.move ?? null;
+    const movedId = move ? (previous.board[move.from.row]?.[move.from.col]?.id ?? null) : null;
+
+    const previousById = new Map<number, Coord>();
+    previous.board.forEach((cells, row) => {
+      cells.forEach((cell, col) => {
+        if (cell) previousById.set(cell.id, { row, col });
+      });
+    });
+
+    const nextDrops: Record<number, DropStyle> = {};
+    latest.board.forEach((cells, row) => {
+      cells.forEach((cell, col) => {
+        if (!cell) return;
+        const before = previousById.get(cell.id);
+        if (!before) return;
+
+        const isMover = cell.id === movedId && move !== null;
+        const target = isMover ? move.to : before;
+        const fallDistance = row - target.row;
+        if (fallDistance <= 0) return;
+
+        const direction = (cell.id + col) % 2 === 0 ? 1 : -1;
+        const tilt = direction * Math.min(14, 7 + fallDistance * 2);
+        nextDrops[cell.id] = {
+          '--fx': `${before.col * 100}%`,
+          '--fy': `${before.row * 100}%`,
+          '--tx': `${target.col * 100}%`,
+          '--ty': `${target.row * 100}%`,
+          '--gx': `${col * 100}%`,
+          '--gy': `${row * 100}%`,
+          '--fall-tilt': `${tilt}deg`,
+          '--fall-tilt-soft': `${tilt * 0.35}deg`,
+          '--fall-tilt-up': `${-tilt * 0.32}deg`,
+          '--fall-tilt-rest': `${tilt * 0.12}deg`,
+        };
+      });
+    });
+
+    setDrops(nextDrops);
+    if (Object.keys(nextDrops).length === 0) return;
+    const timer = window.setTimeout(() => setDrops({}), 900);
+    return () => window.clearTimeout(timer);
+  }, [currentPosition.board, history, positions]);
   const checkedKing = snapshot.inCheck ? findKing(board, turn) : null;
 
   const pieces = useMemo<BoardPiece[]>(() => {
@@ -135,11 +207,12 @@ export function GravityBoard({ game }: GravityBoardProps) {
           {pieces.map((piece) => {
             const lifted =
               selected !== null && sameCoord(selected, { row: piece.row, col: piece.col });
+            const drop = drops[piece.id];
             return (
               <div
                 key={piece.id}
-                className={`g-piece g-piece-${piece.color}${lifted ? ' is-selected' : ''}`}
-                style={cellStyle(piece)}
+                className={`g-piece g-piece-${piece.color}${lifted ? ' is-selected' : ''}${drop ? ' is-falling' : ''}`}
+                style={drop ? { ...cellStyle(piece), ...drop } : cellStyle(piece)}
               >
                 <PieceImage code={pieceCode(piece.color, piece.type)} />
               </div>
